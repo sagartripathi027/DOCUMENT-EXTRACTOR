@@ -12,6 +12,8 @@ from here instead of hardcoding values inline.
 """
 
 import os
+import secrets
+import warnings
 
 try:
     from dotenv import load_dotenv
@@ -22,26 +24,59 @@ except ImportError:
     pass
 
 
+def _get_positive_int_env(name, default):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        warnings.warn(
+            f"Invalid integer value for {name} ({raw!r}); using default {default}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return default
+    if value <= 0:
+        warnings.warn(
+            f"{name} must be a positive integer (got {value}); using default {default}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return default
+    return value
+
+
 class Config:
     # ------------------------------------------------------------
     # Flask
     # ------------------------------------------------------------
-    SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-secret-change-me")
-    DEBUG = os.getenv("FLASK_DEBUG", "true").lower() in ("1", "true", "yes")
+    _env_secret = os.getenv("FLASK_SECRET_KEY", "").strip()
+    if _env_secret:
+        SECRET_KEY = _env_secret
+    else:
+        SECRET_KEY = secrets.token_hex(32)
+        warnings.warn(
+            "FLASK_SECRET_KEY is not set or is blank; using an ephemeral random secret key. "
+            "Set FLASK_SECRET_KEY in the Render Environment Variables dashboard.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    DEBUG = os.getenv("FLASK_DEBUG", "false").lower() in ("1", "true", "yes")
 
     # ------------------------------------------------------------
     # Uploads
     # ------------------------------------------------------------
     UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", "uploads")
-    MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH", 16 * 1024 * 1024))  # 16 MB
-    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "pdf"}
+    MAX_CONTENT_LENGTH = _get_positive_int_env("MAX_CONTENT_LENGTH", 16 * 1024 * 1024)  # 16 MB
+    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "tif", "tiff", "bmp", "pdf"}
 
     # ------------------------------------------------------------
     # Extraction engine behavior
     # ------------------------------------------------------------
     # Max number of fields accepted in a single /extract request,
     # to prevent abuse via an unbounded 'fields' list.
-    MAX_REQUESTED_FIELDS = int(os.getenv("MAX_REQUESTED_FIELDS", 50))
+    MAX_REQUESTED_FIELDS = _get_positive_int_env("MAX_REQUESTED_FIELDS", 50)
 
     # If True, unknown/custom field names fall back to generic
     # label-based extraction (extractor.extract_custom_field).

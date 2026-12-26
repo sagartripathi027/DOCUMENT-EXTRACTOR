@@ -27,6 +27,7 @@ changes per document is only which fields the caller requests.
 
 from backend import extractor as ext
 from backend import field_mapper as fm
+from backend.config import get_config
 
 
 # =========================================================================
@@ -64,7 +65,7 @@ def parse_structured_data(text):
 # UNIVERSAL / NEW ENTRY POINT
 # =========================================================================
 
-def parse_requested_fields(text, requested_fields):
+def parse_requested_fields(text, requested_fields, allow_custom_fields=None):
     """
     Extract ONLY the fields the caller asked for.
 
@@ -74,6 +75,9 @@ def parse_requested_fields(text, requested_fields):
         requested_fields: iterable of user-supplied field name strings,
               e.g. ["Name", "Email", "GST", "Father's Name"].
               Case-insensitive; aliases are resolved via field_mapper.
+        allow_custom_fields: optional bool override; when None, reads
+              Config.ALLOW_CUSTOM_FIELDS. If False, unknown/custom
+              field names are omitted from the response.
 
     Returns:
         dict mapping canonical field key -> extracted value
@@ -81,12 +85,15 @@ def parse_requested_fields(text, requested_fields):
         requested field (deduplicated, order-preserving).
 
     Unknown fields (no dedicated extractor/alias registered) are
-    handled generically: the raw user-supplied name itself becomes
-    the label alias searched for in the text via
-    extractor.extract_custom_field.
+    handled generically when custom fields are allowed: the raw
+    user-supplied name itself becomes the label alias searched for in
+    the text via extractor.extract_custom_field.
     """
     if not requested_fields:
         return {}
+
+    if allow_custom_fields is None:
+        allow_custom_fields = get_config().ALLOW_CUSTOM_FIELDS
 
     # Email is needed as context for portfolio-domain exclusion; only
     # compute it if actually relevant, but cheaply cache if requested.
@@ -120,10 +127,12 @@ def parse_requested_fields(text, requested_fields):
                 value = ext.extract_portfolio(text, email_domain=_get_email_domain())
             else:
                 value = field_def.extractor(text)
-        else:
+        elif allow_custom_fields:
             # Unknown/custom field -> generic labeled-value fallback,
             # using the user's own wording as the alias to search for.
             value = ext.extract_custom_field(text, aliases=[raw_field_name.strip()])
+        else:
+            continue
 
         results[canonical_key] = value
 

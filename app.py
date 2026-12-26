@@ -1,9 +1,10 @@
 import os
 import time
+import uuid
 import logging
 from flask import Flask, request, render_template, jsonify
 from werkzeug.utils import secure_filename
-from processor import extract_text
+from processor import DocumentProcessingError, extract_text
 from parser import parse_structured_data, parse_requested_fields, get_supported_fields
 from backend.config import get_config
 
@@ -23,6 +24,20 @@ logger = logging.getLogger(__name__)
 
 # Ensure upload folder exists
 os.makedirs(Config.UPLOAD_FOLDER, exist_ok=True)
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return response
+
+
+@app.errorhandler(413)
+def handle_file_too_large(_err):
+    max_bytes = app.config.get("MAX_CONTENT_LENGTH") or Config.MAX_CONTENT_LENGTH
+    max_mb = max_bytes / (1024 * 1024)
+    label = f"{int(max_mb)}" if max_mb.is_integer() else f"{max_mb:.1f}"
+    return jsonify({"error": f"File is too large. Maximum size is {label} MB."}), 413
 
 
 def allowed_file(filename):
@@ -83,6 +98,11 @@ def index():
     return render_template('index.html')
 
 
+@app.route('/health', methods=['GET'])
+def health():
+    return jsonify({"status": "ok"}), 200
+
+
 @app.route('/fields', methods=['GET'])
 def list_fields():
     """
@@ -108,14 +128,26 @@ def handle_extraction():
         return jsonify({"error": "No file selected"}), 400
 
     if not allowed_file(file.filename):
-        return jsonify({"error": "Only PNG, JPG, JPEG, and PDF files are allowed"}), 400
+        return jsonify({"error": "Only PNG, JPG, JPEG, TIFF, BMP, and PDF files are allowed"}), 400
 
     filepath = None  # safety
 
     try:
+        ext = file.filename.rsplit('.', 1)[1].lower()
         filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        if not filename or '.' not in filename:
+            filename = f"upload.{ext}"
+        unique_filename = f"{uuid.uuid4().hex}_{filename}"
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
         file.save(filepath)
+
+        # Validate requested fields BEFORE running OCR to reject abusive requests early.
+        requested_fields = _parse_requested_fields_param()
+        max_fields = Config.MAX_REQUESTED_FIELDS
+        if len(requested_fields) > max_fields:
+            return jsonify({
+                "error": f"Too many requested fields. Maximum allowed is {max_fields}."
+            }), 400
 
         logger.info(f"Processing file: {filename}")
 
@@ -129,15 +161,17 @@ def handle_extraction():
         if not raw_text.strip():
             return jsonify({"error": "No text detected"}), 422
 
-        # Determine whether the caller asked for specific fields.
-        requested_fields = _parse_requested_fields_param()
-        print("Requested Fields:", requested_fields)
+        logger.info(f"Requested Fields: {requested_fields}")
         
         if requested_fields:
             start = time.time()
             logger.info("Parser Started")
 
-            structured_output = parse_requested_fields(raw_text, requested_fields)
+            structured_output = parse_requested_fields(
+                raw_text,
+                requested_fields,
+                allow_custom_fields=Config.ALLOW_CUSTOM_FIELDS,
+            )
 
             logger.info(f"Parser Finished in {time.time() - start:.2f} sec")
         else:
@@ -147,22 +181,31 @@ def handle_extraction():
             structured_output = parse_structured_data(raw_text)
 
             logger.info(f"Parser Finished in {time.time() - start:.2f} sec")
-        # Cleanup
-        os.remove(filepath)
 
         return jsonify({
             "status": "success",
             "data": structured_output
         })
 
-    except Exception as e:
-        logger.error(f"Error: {str(e)}")
+    except DocumentProcessingError as e:
+        logger.warning(f"Unreadable document: {str(e)}")
+        return jsonify({"error": str(e)}), 422
 
+    except TimeoutError as e:
+        logger.error(f"OCR Timeout: {str(e)}")
+        return jsonify({"error": "OCR processing timed out. Please try a smaller or clearer document."}), 504
+
+    except Exception:
+        logger.exception("Unhandled error during extraction")
+        return jsonify({"error": "Internal processing error."}), 500
+
+    finally:
         if filepath and os.path.exists(filepath):
-            os.remove(filepath)
-
-        return jsonify({"error": str(e)}), 500
+            try:
+                os.remove(filepath)
+            except OSError as cleanup_err:
+                logger.warning(f"Failed to remove temp file {filepath}: {cleanup_err}")
 
 
 if __name__ == "__main__":
-    app.run(debug=Config.DEBUG)
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)), debug=Config.DEBUG)

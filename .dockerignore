@@ -4,3 +4,9 @@ __pycache__/
 uploads/
 .git/
 .vscode/
+.env
+.env.*
+*.log
+image/
+test_image.png
+tests/

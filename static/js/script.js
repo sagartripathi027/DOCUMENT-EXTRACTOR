@@ -7,7 +7,6 @@ const fileTypeIcon  = document.getElementById('fileTypeIcon');
 const fileRemove    = document.getElementById('fileRemove');
 const fieldsInput   = document.getElementById('fields');
 const submitBtn     = document.getElementById('submitBtn');
-const btnLabel      = document.getElementById('btnLabel');
 const progressWrap  = document.getElementById('progressWrap');
 const progressFill  = document.getElementById('progressFill');
 const progressText  = document.getElementById('progressText');
@@ -17,7 +16,7 @@ const resultBody    = document.getElementById('resultBody');
 const errorBanner   = document.getElementById('errorBanner');
 const errorMsg      = document.getElementById('errorMsg');
 
-const typeIcons = { pdf:'📑', png:'🖼️', jpg:'🖼️', jpeg:'🖼️', tiff:'📸', bmp:'📸' };
+const typeIcons = { pdf:'📑', png:'🖼️', jpg:'🖼️', jpeg:'🖼️', tif:'📸', tiff:'📸', bmp:'📸' };
 
 function formatBytes(b) {
     if (b < 1024)    return b + ' B';
@@ -250,7 +249,16 @@ document.getElementById('uploadForm').addEventListener('submit', async function 
         clearInterval(progressInterval);
 
         if (!response.ok) {
-            throw new Error(`Server error: ${response.status} ${response.statusText}`);
+            let errMsg = `Server error: ${response.status} ${response.statusText}`;
+            try {
+                const errData = await response.json();
+                if (errData && errData.error) {
+                    errMsg = errData.error;
+                }
+            } catch (_) {
+                // Non-JSON error response (e.g. proxy error) — keep HTTP status message.
+            }
+            throw new Error(errMsg);
         }
 
         const data = await response.json();

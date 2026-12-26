@@ -23,17 +23,23 @@ The system uses Tesseract OCR, OpenCV, and intelligent field extraction techniqu
 ✅ GitHub, LinkedIn & Portfolio detection  
 ✅ Custom field extraction support  
 ✅ Image preprocessing for better accuracy  
-✅ Noise removal and deskewing  
+✅ Image preprocessing (grayscale, resize cap, Otsu thresholding)
 ✅ REST API support  
 ✅ Docker deployment ready  
 
 ## 🛠️ Tech Stack
 
-**Backend:** Python, Flask, REST API  
-**OCR:** Tesseract OCR, OpenCV, Pillow  
-**PDF Processing:** PyMuPDF, pdf2image  
-**Extraction Engine:** Regex Patterns, Field Mapping, Validators  
-**Deployment:** Docker, Render  
+- **Backend:** Python, Flask, REST API
+- **OCR:** Tesseract OCR, OpenCV, Pillow
+- **PDF Processing:** pdf2image, Poppler
+- **Supported Formats:** PNG, JPG, JPEG, TIFF, TIF, BMP, PDF
+- **Extraction Engine:** Regex Patterns, Field Mapping, Validators
+- **Deployment:** Docker, Render
+
+## ⚠️ Processing Limits
+
+- **PDF files:** Only the **first page** of a PDF is processed.
+- **Multi-page TIFF files:** Only the **first page** of a multi-page TIFF is processed.
 
 ## ⚙️ How It Works
 
@@ -82,7 +88,7 @@ Endpoint:
 POST /extract
 ```
 
-Upload image or PDF file and receive structured JSON response.
+Upload a supported document (`PNG`, `JPG`, `JPEG`, `TIFF`, `TIF`, `BMP`, or `PDF`) and receive a structured JSON response. Only the first page is processed for PDF and multi-page TIFF files.
 
 Example Response:
 

@@ -346,4 +346,4 @@ def generic_field_pattern(field_name_aliases, value_pattern=r'[^\n,;|]{2,80}'):
     Used by extractor.py's generic extractor for fields with no
     dedicated pattern above.
     """
-    return build_label_pattern(field_name_aliases, value_pattern)
+    return build_label_pattern(field_name_aliases, value_pattern, flags_str=False)
