@@ -48,7 +48,7 @@ function setLoading(on) {
         : `<svg viewBox="0 0 24 24" style="width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;">
                <path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
            </svg>
-           <span>Extract Text with AI</span>
+           <span>Extract Document Data</span>
            <svg class="arrow-icon" viewBox="0 0 24 24" style="width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;margin-left:auto;flex-shrink:0;">
                <line x1="5" y1="12" x2="19" y2="12"/>
                <polyline points="12 5 19 12 12 19"/>
@@ -219,7 +219,7 @@ document.getElementById('uploadForm').addEventListener('submit', async function 
         { pct: 20, text: 'Uploading document…' },
         { pct: 45, text: 'Preprocessing image…' },
         { pct: 65, text: 'Running OCR engine…' },
-        { pct: 85, text: 'Applying NLP analysis…' },
+        { pct: 85, text: 'Parsing structured fields…' },
     ];
     let stepIdx = 0;
     const progressInterval = setInterval(() => {

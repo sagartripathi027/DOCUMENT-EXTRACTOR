@@ -27,6 +27,7 @@ changes per document is only which fields the caller requests.
 
 from backend import extractor as ext
 from backend import field_mapper as fm
+from backend import resume_parser as rp
 from backend.config import get_config
 
 
@@ -39,12 +40,17 @@ def parse_structured_data(text):
     PRESERVED for backward compatibility with the existing API
     response shape (used by the current /extract route as-is).
 
-    Returns the same dict keys the original parser.py returned:
+    Returns all original dict keys:
         dates, amounts, email, phones, github, linkedin, portfolio,
         names, raw_text
+
+    When the document is conservatively detected as a resume, also
+    includes additive keys:
+        document_type ("resume"), resume_sections (dict)
     """
     email = ext.extract_email(text)
     email_domain = email.split('@')[1].lower() if email else None
+    doc_type = rp.detect_document_type(text)
 
     data = {
         "dates": ext.extract_dates(text),
@@ -57,6 +63,12 @@ def parse_structured_data(text):
         "names": ext.extract_names(text),
         "raw_text": text,
     }
+
+    if doc_type == "resume":
+        data["document_type"] = "resume"
+        sections = rp.parse_resume_sections(text)
+        if sections:
+            data["resume_sections"] = sections
 
     return data
 

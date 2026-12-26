@@ -91,7 +91,32 @@ IGNORE_WORDS = {
     "IFSC", "GSTIN", "PAN", "AADHAR", "AADHAAR", "CARD", "GOVERNMENT",
     "DISTRICT", "STATE", "PINCODE", "PIN", "TOTAL", "SUBTOTAL", "TAX",
     "GST", "CGST", "SGST", "IGST", "AMOUNT", "DATE", "DUE", "PAID",
+    # Common resume headings, job titles, action verbs, tech & company words
+    "SOFTWARE", "ENGINEER", "DEVELOPER", "FULL", "STACK", "FRONTEND",
+    "ANALYST", "MANAGER", "INTERN", "INTERNS", "INTERNSHIP", "INTERNSHIPS",
+    "ARCHITECT", "DESIGNER", "LEAD", "LEADERSHIP", "ACTIVITIES", "SENIOR",
+    "JUNIOR", "CONSULTANT", "SPECIALIST", "ADMINISTRATOR", "COORDINATOR",
+    "OFFICER", "ASSOCIATE", "EXECUTIVE", "FOUNDER", "DIRECTOR", "TESTER",
+    "DEVOPS", "CLOUD", "SYSTEMS", "SYSTEM", "SERVICES", "CORP", "CORPORATION",
+    "GROUP", "LABS", "STUDIOS", "DIGITAL", "GLOBAL", "NATIONAL",
+    "INTERNATIONAL", "ACADEMY", "FOUNDATION", "FOUNDATIONS", "VENTURES",
+    "ENTERPRISES", "TRADERS", "WORKS", "SPRING", "BOOT", "NODE", "REACT",
+    "ANGULAR", "NEXT", "EXPRESS", "DJANGO", "BUILT", "DEVELOPED", "CREATED",
+    "DESIGNED", "IMPLEMENTED", "MANAGED", "SCALABLE", "MICROSERVICES",
+    "PIPELINE", "MODEL", "PLATFORM", "APPLICATION", "WEB", "MOBILE",
+    "SERVER", "CLIENT", "PROJECT", "SMART", "CERTIFIED", "SECONDARY",
+    "HIGHER", "BACHELOR", "MASTER", "DEGREE", "HONORS", "AWARDS",
+    "INTERESTS", "HOBBIES", "INFORMATION", "PERSONAL", "DETAILS",
+    "PROFESSIONAL", "CAREER", "ACADEMIC", "CORE", "COMPETENCIES", "KEY",
+    # Salutations, labels, and generic metadata words (not person names)
+    "CUSTOMER", "NAME", "APPLICANT", "DEAR", "SINCERELY", "REGARDS",
+    "BEST", "YOURS", "CITY", "ROLE", "TITLE", "DESIGNATION",
 }
+
+# Month tokens kept separate from IGNORE_WORDS so real names like
+# "May Lin", "April Chen", or "June Lee" are not globally rejected;
+# contextual checks reject them only when used as dates.
+MONTH_WORDS = {m.upper() for m in MONTHS.split("|")}
 
 EXCLUDE_DOMAINS = {
     "gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "rediffmail.com",
@@ -180,40 +205,85 @@ TOTAL_AMOUNT_LABEL_PATTERN = build_label_pattern(
 
 EMAIL_PATTERN = r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
 
+# Known email providers for cautious OCR repair (never guess unknown domains)
+KNOWN_EMAIL_PROVIDERS = (
+    "gmail", "yahoo", "outlook", "hotmail", "rediffmail", "icloud",
+    "protonmail", "live",
+)
+
+EMAIL_STOPWORD_LOCALS = {
+    "email", "e-mail", "mail", "contact", "use", "via", "on", "to", "at",
+    "or", "and", "the", "my", "see", "visit", "from", "info", "link",
+    "address", "id", "phone", "mobile", "name", "github", "linkedin",
+    "portfolio", "website", "resume", "cv", "summary", "skills",
+    "education", "experience", "projects", "certifications",
+}
+
 EMAIL_OCR_FIX_PATTERNS = [
     (r'\s*@\s*', '@'),
     (r'\s*\.\s*(com|in|org|net|co|edu|io)\b', r'.\1'),
+    # Explicit "at" / "dot" phrasing
     (
-        r'@\s*(gmail|yahoo|outlook|hotmail|rediffmail|icloud)\s*(?:\.|,)?\s*(com|in|co\.in|net)\b',
-        r'@\1.\2',
-    ),
-    (
-        r'([a-zA-Z0-9._%+-]+)\s*\(?\bat\b\)?\s*(gmail|yahoo|outlook|hotmail|rediffmail|icloud)\s*\(?\bdot\b\)?\s*(com|in|co\.in|net)',
+        r'([a-zA-Z0-9._%+-]+)\s*\(?\bat\b\)?\s*(gmail|yahoo|outlook|hotmail|rediffmail|icloud|protonmail|live)\s*\(?\bdot\b\)?\s*(com|in|co\.in|net|org)\b',
         r'\1@\2.\3',
     ),
+    # Unambiguous OCR-corrupted common provider + TLD (with optional missing @ and/or dot)
+    # e.g. "pragatimis200 gmailcou", "user@gmailcon", "user gmail.com", "user@gmailc0m"
     (
-        r'([a-zA-Z0-9._%+-]+)@(gmail|yahoo|outlook|hotmail|rediffmail|icloud)(com|in|net)\b',
-        r'\1@\2.\3',
+        r'\b([a-zA-Z0-9][a-zA-Z0-9._%+-]{2,63})\s*@?\s*(gmail|yahoo|outlook|hotmail|rediffmail|icloud|protonmail|live)\s*[.,]?\s*(?:cou|con|c0m|cpm|c0n|com|1n|in|co\.in|net|org)\b',
+        lambda m: (
+            m.group(0)
+            if m.group(1).lower() in EMAIL_STOPWORD_LOCALS
+            else f"{m.group(1)}@{m.group(2)}.{_fix_ocr_tld(m.group(0), m.group(2))}"
+        ),
     ),
 ]
+
+
+def _fix_ocr_tld(matched_text, provider):
+    """Map unambiguous OCR-corrupted TLDs for a known provider."""
+    lowered = matched_text.lower()
+    idx = lowered.rfind(provider.lower())
+    suffix = lowered[idx + len(provider):].lstrip(" .,")
+    mapping = {
+        "cou": "com",
+        "con": "com",
+        "c0m": "com",
+        "cpm": "com",
+        "c0n": "com",
+        "com": "com",
+        "1n": "in",
+        "in": "in",
+        "co.in": "co.in",
+        "net": "net",
+        "org": "org",
+    }
+    return mapping.get(suffix, suffix)
 
 
 # =========================================================================
 # PHONE PATTERNS
 # =========================================================================
 
-# Raw candidate discovery pattern — UNCHANGED from the original, so
-# existing match order/positions in extractor.extract_phones are
-# preserved exactly. Formatting/normalization is handled separately.
+# Boundary-safe candidate discovery so "+91 9179039611" is never
+# truncated to "+91 917903961" and invoice tokens like "INV-2026-042"
+# are excluded by negative lookbehind on alphanumeric/hyphen prefixes.
 PHONE_PATTERN = (
-    r'(?:\+?\d{1,3}[-.\s]?)?(?:\(\d{2,5}\)[-.\s]?)?'
-    r'\d{3,5}[-.\s]?\d{3,4}(?:[-.\s]?\d{2,4})?'
+    r'(?<![\dA-Za-z\-])'
+    r'(?:\+\d{1,3}[-.\s]?)?(?:\(\d{2,5}\)[-.\s]?)?'
+    r'\d{2,5}[-.\s]?\d{3,5}(?:[-.\s]?\d{2,5})?'
+    r'(?![\dA-Za-z])'
 )
 
 LABELED_PHONE_PATTERN = build_label_pattern(
-    labels=["phone", "mobile", "contact no", "contact number", "tel", "telephone", "cell"],
-    value_pattern=r'[\d+()\-.\s]{7,17}',
+    labels=["phone", "mobile", "contact no", "contact number", "tel", "telephone", "cell", "ph no", "ph"],
+    value_pattern=r'[\d+()\-.\s]{10,18}',
 )
+
+# Explicit patterns for rejecting year ranges and year+serial tokens as phones
+PHONE_YEAR_RANGE_PATTERN = r'^(?:19|20)\d{2}[\s\-/–—\.]+(?:19|20)\d{2}$'
+PHONE_CONTAINS_TWO_YEARS_PATTERN = r'(?:^|\D)(?:19|20)\d{2}[\s\-/–—\.]+(?:19|20)\d{2}(?:\D|$)'
+PHONE_YEAR_SERIAL_PATTERN = r'^(?:19|20)\d{2}[-/]\d{2,4}$'
 
 # NEW: structured capture used only by validators.normalize_phone to
 # reformat a candidate that already passed PHONE_PATTERN discovery.
@@ -230,29 +300,31 @@ PHONE_BARE_INDIAN_10_DIGIT_PATTERN = r'^([6-9]\d{9})$'
 # SOCIAL / URL PATTERNS
 # =========================================================================
 
-GITHUB_URL_PATTERN = r'(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)?)'
+GITHUB_URL_PATTERN = (
+    r'(?:https?://)?(?:www\.)?github\.com/'
+    r'([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:/[A-Za-z0-9_.-]+)?)'
+)
 
 # OCR-tolerant label pattern: accepts "github", "git hub", "git-hub",
-# "git_hub" (any spacing/hyphen/underscore between the two syllables),
-# case-insensitively, optionally followed by "profile"/"id"/"link"/"url".
-# URL-based extraction (GITHUB_URL_PATTERN above) is untouched.
+# "git_hub", requiring a clear separator (':' or '-') or explicit noun
+# ("profile"/"id"/"username"/"link"/"url") to avoid random prose matches.
 GITHUB_LABEL_PATTERN = (
-    r'\bgit[\s\-_]?hub\b(?:\s*(?:profile|id|username|link|url))?'
-    r'\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,38})'
+    r'\bgit[\s\-_]?hub\b(?:\s*(?:profile|id|username|link|url))?\s*[:\-]\s*'
+    r'([A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?)'
 )
 
-LINKEDIN_URL_PATTERN = r'(?:https?://)?(?:www\.)?linkedin\.com/(?:in|pub)/([A-Za-z0-9_-]+)/?'
+LINKEDIN_URL_PATTERN = (
+    r'(?:https?://)?(?:www\.)?linkedin\.com/(?:in|pub)/'
+    r'([A-Za-z0-9][A-Za-z0-9_-]{1,98}[A-Za-z0-9])/?'
+)
 
-# OCR-tolerant label pattern: accepts "linkedin", "linked in",
-# "linked-in", "linked_in", case-insensitively, optionally followed by
-# "profile"/"id"/"link"/"url". URL-based extraction untouched.
 LINKEDIN_LABEL_PATTERN = (
-    r'\blinked[\s\-_]?in\b(?:\s*(?:profile|id|username|link|url))?'
-    r'\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,38})'
+    r'\blinked[\s\-_]?in\b(?:\s*(?:profile|id|username|link|url))?\s*[:\-]\s*'
+    r'([A-Za-z0-9][A-Za-z0-9_-]{1,98}[A-Za-z0-9])'
 )
 
-GENERIC_URL_PATTERN = r'(?:https?://)?(?:www\.)?[A-Za-z0-9-]+\.[A-Za-z]{2,}(?:/[^\s]*)?'
-PORTFOLIO_DOMAIN_SUFFIX_PATTERN = r'\.(com|in|io|dev|me|org|net|co|app)\b'
+GENERIC_URL_PATTERN = r'(?:https?://)?(?:www\.)?[A-Za-z0-9-]{2,}\.[A-Za-z]{2,}(?:\.[A-Za-z]{2,})?(?:/[^\s,;:!?\)\]]*)?'
+PORTFOLIO_DOMAIN_SUFFIX_PATTERN = r'\.(?:com|in|io|dev|me|org|net|co|app|ai|tech|site|xyz|info|edu|gov|co\.in|co\.uk)$'
 
 
 # =========================================================================
@@ -262,8 +334,8 @@ PORTFOLIO_DOMAIN_SUFFIX_PATTERN = r'\.(com|in|io|dev|me|org|net|co|app)\b'
 NAME_CAPS_PATTERN = r'\b[A-Z]{2,}(?:\s+[A-Z]{2,}){1,3}\b'
 NAME_TITLE_PATTERN = r'(?:Name[:\-]\s*)?\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}\b'
 NAME_LABEL_PATTERN = build_label_pattern(
-    labels=["name", "full name", "candidate name", "applicant name"],
-    value_pattern=r"[A-Za-z][A-Za-z .'\-]{2,60}",
+    labels=["name", "full name", "candidate name", "applicant name", "customer name", "applicant"],
+    value_pattern=r"[A-Za-z][A-Za-z .'\-]{1,60}",
 )
 
 

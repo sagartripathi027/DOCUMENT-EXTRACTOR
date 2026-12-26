@@ -24,6 +24,7 @@ this module directly.
 import re
 
 from backend import patterns as pat
+from backend import resume_parser as rp
 from backend import validators as val
 
 
@@ -93,27 +94,85 @@ def _section_block(text, section_key):
 # NAME
 # =========================================================================
 
+def _trim_ignored_edge_words(raw_cand):
+    """Trim leading/trailing IGNORE_WORDS from a candidate name span."""
+    parts = [p for p in (raw_cand or "").split() if p]
+    while parts and not val.is_valid_name_token(parts[0]):
+        parts.pop(0)
+    while parts and not val.is_valid_name_token(parts[-1]):
+        parts.pop()
+    return " ".join(parts)
+
+
+def _is_date_context_month(text, match_start, match_end, candidate):
+    """Return True if a candidate containing a month word sits next to a digit/date."""
+    upper_words = [w.strip(".,;:'\"-").upper() for w in candidate.split()]
+    if not any(w in pat.MONTH_WORDS for w in upper_words):
+        return False
+    before = text[max(0, match_start - 10):match_start].rstrip()
+    after = text[match_end:match_end + 10].lstrip()
+    if re.search(r'\d$', before) or re.match(r'^\d', after):
+        return True
+    return False
+
+
 def extract_names(raw_text):
-    """Returns list[str] of plausible full names found in the document."""
-    text = _normalize_text(raw_text)
+    """
+    Returns list[str] of plausible person names found in the document.
+    For resumes, prioritizes explicit Name: labels and the top header
+    region before the first section heading to avoid pulling skills,
+    job titles, companies, and project descriptions as names.
+    Scans line-by-line when newlines exist so names never span across
+    separate lines/labels (e.g. "Applicant: Mayank Gupta\\nCity: Pune").
+    """
     candidates = []
+    text_raw = raw_text or ""
 
-    # Explicit "Name: ..." label takes priority
-    labeled = _find_labeled_value(text, pat.NAME_LABEL_PATTERN)
-    if labeled:
-        normalized = val.normalize_name(labeled)
-        if normalized:
-            candidates.append((0, normalized))
+    # If the document looks like a resume, restrict body scan to the header zone.
+    is_resume = rp.detect_document_type(text_raw) == "resume"
+    body_source = rp.get_header_text(text_raw) if is_resume else text_raw
 
-    for m in re.finditer(pat.NAME_CAPS_PATTERN, text):
-        normalized = val.normalize_name(m.group())
-        if normalized:
-            candidates.append((m.start(), normalized))
+    # Explicit "Name: ..." label takes priority (single-word names allowed).
+    # Match on raw text first so newlines bound the candidate.
+    labeled_lines = text_raw.splitlines() if "\n" in text_raw else [text_raw]
+    for line in labeled_lines:
+        for m in re.finditer(pat.NAME_LABEL_PATTERN, line, re.IGNORECASE):
+            raw_labeled = m.group(1).strip()
+            normalized = val.normalize_name(raw_labeled, allow_single_word=True)
+            if not normalized:
+                trimmed = _trim_ignored_edge_words(raw_labeled)
+                normalized = val.normalize_name(trimmed, allow_single_word=True)
+            if normalized:
+                candidates.append((0, normalized))
 
-    for m in re.finditer(pat.NAME_TITLE_PATTERN, text):
-        normalized = val.normalize_name(re.sub(r'^Name[:\-]\s*', '', m.group()))
-        if normalized:
-            candidates.append((m.start(), normalized))
+    # Scan body line-by-line so Title/CAPS regexes never cross newlines.
+    offset = 0
+    for raw_line in body_source.splitlines() or [body_source]:
+        line = _normalize_text(raw_line)
+        if not line:
+            offset += len(raw_line) + 1
+            continue
+
+        for m in re.finditer(pat.NAME_CAPS_PATTERN, line):
+            raw_cand = m.group()
+            if _is_date_context_month(line, m.start(), m.end(), raw_cand):
+                continue
+            normalized = val.normalize_name(raw_cand) or val.normalize_name(_trim_ignored_edge_words(raw_cand))
+            if normalized:
+                candidates.append((offset + m.start() + 1, normalized))
+
+        for m in re.finditer(pat.NAME_TITLE_PATTERN, line):
+            raw_cand = re.sub(r'^Name[:\-]\s*', '', m.group())
+            if _is_date_context_month(line, m.start(), m.end(), raw_cand):
+                continue
+            normalized = val.normalize_name(raw_cand)
+            if not normalized:
+                trimmed = _trim_ignored_edge_words(raw_cand)
+                normalized = val.normalize_name(trimmed)
+            if normalized:
+                candidates.append((offset + m.start() + 1, normalized))
+
+        offset += len(raw_line) + 1
 
     candidates.sort(key=lambda x: x[0])
 
@@ -124,6 +183,10 @@ def extract_names(raw_text):
         if key not in seen:
             seen.add(key)
             result.append(c)
+
+    # Keep resume name extraction conservative (candidate's name sits at top)
+    if is_resume:
+        return result[:1] if result else []
 
     return result
 
@@ -138,21 +201,40 @@ def extract_name(raw_text):
 # CONTACT
 # =========================================================================
 
-def extract_email(raw_text):
+def extract_emails(raw_text):
+    """
+    Extract all valid, deduplicated email addresses without modifying raw_text.
+    Checks exact EMAIL_PATTERN matches first, then cautious OCR repairs for
+    known providers only. Rejects ambiguous matches rather than inventing data.
+    """
     text = _normalize_text(raw_text)
-    fixed = _apply_email_ocr_fixes(text)
+    results = []
+    seen = set()
 
-    match = re.search(pat.EMAIL_PATTERN, fixed)
-    if match:
+    # 1. Exact matches first (highest confidence)
+    for match in re.finditer(pat.EMAIL_PATTERN, text):
         normalized = val.normalize_email(match.group())
-        if normalized:
-            return normalized
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            results.append(normalized)
 
-    fallback = re.search(pat.EMAIL_PATTERN, text)
-    if fallback:
-        return val.normalize_email(fallback.group())
+    # 2. Cautious OCR normalization on a working copy
+    fixed = _apply_email_ocr_fixes(text)
+    for match in re.finditer(pat.EMAIL_PATTERN, fixed):
+        normalized = val.normalize_email(match.group())
+        if normalized and normalized not in seen:
+            local_part = normalized.split("@", 1)[0]
+            if local_part in pat.EMAIL_STOPWORD_LOCALS:
+                continue
+            seen.add(normalized)
+            results.append(normalized)
 
-    return None
+    return results
+
+
+def extract_email(raw_text):
+    emails = extract_emails(raw_text)
+    return emails[0] if emails else None
 
 
 def extract_phones(raw_text):
@@ -165,8 +247,19 @@ def extract_phones(raw_text):
 
     candidates.extend(_find_all(pat.PHONE_PATTERN, text))
 
-    normalized = [val.normalize_phone(c) for c in candidates]
-    return _dedupe_preserve_order([n for n in normalized if n])
+    results = []
+    seen_digits = set()
+    for c in candidates:
+        normalized = val.normalize_phone(c)
+        if not normalized:
+            continue
+        digits = val._digits_only(normalized)
+        # Deduplicate using canonical digits (e.g. "+91 9179039611" vs "9179039611")
+        if digits not in seen_digits:
+            seen_digits.add(digits)
+            results.append(normalized)
+
+    return results
 
 
 def extract_address(raw_text):
@@ -190,46 +283,56 @@ def extract_address(raw_text):
 def extract_github(raw_text):
     text = _normalize_text(raw_text)
     results = []
+    seen = set()
 
     for m in re.finditer(pat.GITHUB_URL_PATTERN, text, re.IGNORECASE):
         normalized = val.normalize_github(m.group(1))
-        if normalized:
+        if normalized and normalized.lower() not in seen:
+            seen.add(normalized.lower())
             results.append(normalized)
 
     for m in re.finditer(pat.GITHUB_LABEL_PATTERN, text, re.IGNORECASE):
         normalized = val.normalize_github(m.group(1))
-        if normalized:
+        if normalized and normalized.lower() not in seen:
+            seen.add(normalized.lower())
             results.append(normalized)
 
-    return _dedupe_preserve_order(results)
+    return results
 
 
 def extract_linkedin(raw_text):
     text = _normalize_text(raw_text)
     results = []
+    seen = set()
 
     for m in re.finditer(pat.LINKEDIN_URL_PATTERN, text, re.IGNORECASE):
         normalized = val.normalize_linkedin(m.group(1))
-        if normalized:
+        if normalized and normalized.lower() not in seen:
+            seen.add(normalized.lower())
             results.append(normalized)
 
     for m in re.finditer(pat.LINKEDIN_LABEL_PATTERN, text, re.IGNORECASE):
         normalized = val.normalize_linkedin(m.group(1))
-        if normalized:
+        if normalized and normalized.lower() not in seen:
+            seen.add(normalized.lower())
             results.append(normalized)
 
-    return _dedupe_preserve_order(results)
+    return results
 
 
 def extract_portfolio(raw_text, email_domain=None):
     text = _normalize_text(raw_text)
     all_urls = _find_all(pat.GENERIC_URL_PATTERN, text)
 
-    results = [
-        u for u in all_urls
-        if val.is_valid_portfolio_url(u, email_domain=email_domain)
-    ]
-    return _dedupe_preserve_order(results)
+    results = []
+    seen = set()
+    for u in all_urls:
+        if val.is_valid_portfolio_url(u, email_domain=email_domain):
+            normalized = val.normalize_portfolio_url(u)
+            if normalized and normalized.lower() not in seen:
+                seen.add(normalized.lower())
+                results.append(normalized)
+    return results
 
 
 # =========================================================================

@@ -32,11 +32,16 @@ from datetime import datetime
 
 from backend.patterns import (
     IGNORE_WORDS,
+    MONTH_WORDS,
     EXCLUDE_DOMAINS,
     TECH_TERM_DOMAINS,
     MONTHS,
     PHONE_COUNTRY_CODE_PATTERN,
     PHONE_BARE_INDIAN_10_DIGIT_PATTERN,
+    PHONE_YEAR_RANGE_PATTERN,
+    PHONE_CONTAINS_TWO_YEARS_PATTERN,
+    PHONE_YEAR_SERIAL_PATTERN,
+    PORTFOLIO_DOMAIN_SUFFIX_PATTERN,
 )
 
 # =========================================================================
@@ -56,36 +61,44 @@ def _digits_only(text):
 # =========================================================================
 
 def is_valid_name_token(word):
-    """A single word is a plausible name token."""
-    w = (word or '').strip().upper()
+    """A single word is a plausible person-name token."""
+    w = (word or '').strip(".,;:'\"-").upper()
     if not w or w in IGNORE_WORDS:
         return False
     if len(w) < 2:
         return False
-    if any(ch.isdigit() for ch in w):
+    if not w.isalpha():
         return False
     return True
 
 
-def normalize_name(candidate):
+def normalize_name(candidate, allow_single_word=False):
     """
-    Validate + normalize a name candidate (multi-word string).
+    Validate + normalize a name candidate.
+    - Explicit labeled names may set allow_single_word=True (e.g. "Name: Cher").
+    - Unlabeled text stays conservative and requires 2-4 valid tokens.
     Returns a Title Case name string, or None if invalid.
     """
     if not candidate:
         return None
 
     words = _collapse_spaces(candidate).split()
-    if not words or len(words) > 4:
+    min_words = 1 if allow_single_word else 2
+    if not (min_words <= len(words) <= 4):
         return None
 
     if not all(is_valid_name_token(w) for w in words):
         return None
 
+    # Reject pure month-word phrases (e.g. "May June")
+    upper_words = [w.strip(".,;:'\"-").upper() for w in words]
+    if all(w in MONTH_WORDS for w in upper_words):
+        return None
+
     if not any(len(w) > 2 for w in words):
         return None
 
-    return " ".join(w.title() for w in words)
+    return " ".join(w.strip(".,;:'\"-").title() for w in words)
 
 
 # =========================================================================
@@ -111,68 +124,84 @@ def normalize_email(candidate):
 # =========================================================================
 
 def is_valid_phone(candidate):
-    digits = _digits_only(candidate)
-    return 7 <= len(digits) <= 15
+    """
+    Validate phone candidates conservatively.
+    Rejects year ranges (2022-2026, 2021 2022), year+serial tokens (2026-042),
+    and arbitrary short numbers without international/Indian mobile shape.
+    """
+    cleaned = _collapse_spaces(candidate)
+    if not cleaned:
+        return False
+
+    if re.match(PHONE_YEAR_RANGE_PATTERN, cleaned):
+        return False
+    if re.search(PHONE_CONTAINS_TWO_YEARS_PATTERN, cleaned):
+        return False
+    if re.match(PHONE_YEAR_SERIAL_PATTERN, cleaned):
+        return False
+
+    digits = _digits_only(cleaned)
+    had_plus = cleaned.startswith('+')
+
+    if len(digits) < 10 or len(digits) > 15:
+        return False
+
+    # Bare 10-digit Indian mobile (starts 6-9)
+    if not had_plus and len(digits) == 10:
+        return bool(re.match(PHONE_BARE_INDIAN_10_DIGIT_PATTERN, digits))
+
+    # 12-digit Indian number starting with 91 + mobile digit 6-9
+    if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+        return True
+
+    # 11-digit Indian number with leading trunk 0 + mobile digit 6-9
+    if not had_plus and len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return True
+
+    # Other international numbers require explicit leading '+'
+    if had_plus and 10 <= len(digits) <= 15:
+        return True
+
+    return False
 
 
 def _format_with_country_code(country_code, subscriber_digits):
-    """Build '+<cc> <subscriber>' with no extra internal grouping,
-    since source documents use inconsistent grouping and we'd rather
-    not invent a grouping that isn't there."""
     return f"+{country_code} {subscriber_digits}"
 
 
 def normalize_phone(candidate):
     """
-    Clean + reformat a phone candidate that already passed pattern
-    discovery (PHONE_PATTERN in patterns.py).
-
-    Returns None if the candidate doesn't satisfy is_valid_phone
-    (7-15 digits total) — same validity contract as before.
-
-    Otherwise returns a cleaned, human-readable phone string:
-      - explicit country code present (with or without '+', with or
-        without separators) -> normalized to "+<cc> <rest>"
-      - bare 10-digit number starting 6-9 (Indian mobile pattern)
-        -> normalized to "+91 <number>"
-      - anything else (unrecognized shape/length) -> whitespace-
-        collapsed original digits-and-separators, unchanged otherwise,
-        to avoid guessing a wrong country code.
+    Clean + normalize a validated phone candidate without changing its digits.
     """
     if not candidate:
         return None
 
-    cleaned = _collapse_spaces(candidate)
+    cleaned = _collapse_spaces(candidate).strip(".,;:|")
     if not is_valid_phone(cleaned):
         return None
 
     digits = _digits_only(cleaned)
-    had_plus = cleaned.strip().startswith('+')
+    had_plus = cleaned.startswith('+')
 
-    # Case 1: bare 10-digit Indian mobile number, no country code at all
-    bare_match = re.match(PHONE_BARE_INDIAN_10_DIGIT_PATTERN, digits)
-    if bare_match and not had_plus and len(digits) == 10:
-        return _format_with_country_code("91", bare_match.group(1))
+    # Bare 10-digit Indian mobile
+    if not had_plus and len(digits) == 10 and re.match(PHONE_BARE_INDIAN_10_DIGIT_PATTERN, digits):
+        return _format_with_country_code("91", digits)
 
-    # Case 2: candidate already has (or looks like it has) a country
-    # code segment - e.g. "91-8305671043", "+91 8305671043",
-    # "0091 8305671043" style inputs land here via the digit count.
-    cc_match = re.match(PHONE_COUNTRY_CODE_PATTERN, cleaned.replace(' ', '') if had_plus else cleaned)
-    if len(digits) > 10:
-        # Try common Indian case explicitly first: leading "91" + 10 digits
-        if digits.startswith("91") and len(digits) == 12:
-            return _format_with_country_code("91", digits[2:])
-        # Generic: assume first 1-3 digits are the country code when
-        # total length clearly exceeds a plain national number (>10)
-        # and a '+' was present, since that's an explicit signal.
-        if had_plus:
-            for cc_len in (3, 2, 1):
-                if len(digits) - cc_len >= 6:
-                    return _format_with_country_code(digits[:cc_len], digits[cc_len:])
+    # Leading 0 + 10-digit Indian mobile
+    if not had_plus and len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return _format_with_country_code("91", digits[1:])
 
-    # Case 3: unrecognized shape (e.g. landline w/ STD code, 7-digit
-    # extension, unusual length) - return cleaned form as-is rather
-    # than guess a country code that might be wrong.
+    # 91 / +91 + 10-digit Indian mobile
+    if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+        return _format_with_country_code("91", digits[2:])
+
+    # Explicit '+' international number
+    if had_plus:
+        for cc_len in (3, 2, 1):
+            if len(digits) - cc_len >= 7 and cleaned.startswith(f"+{digits[:cc_len]}"):
+                return _format_with_country_code(digits[:cc_len], digits[cc_len:])
+        return f"+{digits}"
+
     return cleaned
 
 
@@ -299,11 +328,27 @@ def normalize_account_number(candidate):
 # URL / SOCIAL VALIDATION
 # =========================================================================
 
+_SOCIAL_HANDLE_STOPWORDS = {
+    "com", "in", "io", "dev", "profile", "link", "url", "page",
+    "projects", "repositories", "repos", "code", "and", "or", "the",
+    "my", "na", "none", "null", "n/a", "http", "https", "www",
+    "github", "linkedin", "email", "phone", "resume", "cv",
+    "is", "was", "are", "be", "to", "for", "of", "at", "on", "with",
+    "has", "have", "not", "available", "here", "see", "check", "visit",
+    "great", "good", "active", "below", "above",
+}
+
+
 def normalize_github(username_or_path):
     if not username_or_path:
         return None
-    cleaned = username_or_path.strip().strip('/')
-    if not cleaned or '@' in cleaned or cleaned.lower() in ('com', 'in', 'io'):
+    cleaned = username_or_path.strip(" \t\r\n.,;:!?)]}'\"/")
+    if not cleaned or '@' in cleaned:
+        return None
+    first_segment = cleaned.split('/')[0].lower()
+    if first_segment in _SOCIAL_HANDLE_STOPWORDS:
+        return None
+    if len(first_segment) < 2 and not first_segment.isalnum():
         return None
     return f"github.com/{cleaned}"
 
@@ -311,28 +356,49 @@ def normalize_github(username_or_path):
 def normalize_linkedin(username):
     if not username:
         return None
-    cleaned = username.strip().strip('/')
-    if not cleaned or '@' in cleaned or cleaned.lower() in ('com', 'in', 'io'):
+    cleaned = username.strip(" \t\r\n.,;:!?)]}'\"/")
+    if not cleaned or '@' in cleaned or len(cleaned) < 3:
+        return None
+    if cleaned.lower() in _SOCIAL_HANDLE_STOPWORDS:
         return None
     return f"linkedin.com/in/{cleaned}"
 
 
-def is_valid_portfolio_url(url, email_domain=None):
+def normalize_portfolio_url(url):
+    """Strip scheme, www prefix, and trailing punctuation for clean dedupe."""
     if not url:
+        return None
+    cleaned = url.strip().rstrip(".,;:!?)]}'\"/")
+    cleaned = re.sub(r'^https?://', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'^www\.', '', cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.rstrip("/")
+    return cleaned or None
+
+
+def is_valid_portfolio_url(url, email_domain=None):
+    normalized = normalize_portfolio_url(url)
+    if not normalized:
         return False
 
-    u_lower = url.lower().rstrip('.,')
+    u_lower = normalized.lower()
     domain = u_lower.split('/')[0]
 
-    if 'github.com' in u_lower or 'linkedin.com' in u_lower:
+    if 'github.com' in domain or 'linkedin.com' in domain:
         return False
-    if '@' in url:
+    if '@' in normalized or ' ' in normalized:
+        return False
+    if '.' not in domain or domain.startswith('.') or domain.endswith('.'):
         return False
     if domain in EXCLUDE_DOMAINS or domain in TECH_TERM_DOMAINS:
         return False
-    if email_domain and domain == email_domain:
+    if domain.endswith(('.js', '.py', '.ts', '.java', '.css', '.html', '.pdf', '.png', '.jpg', '.jpeg', '.doc', '.docx')):
         return False
-    if not re.search(r'\.(com|in|io|dev|me|org|net|co|app)\b', domain):
+    if email_domain and domain == email_domain.lower():
+        return False
+    host_label = domain.split('.')[0]
+    if len(host_label) < 2:
+        return False
+    if not re.search(PORTFOLIO_DOMAIN_SUFFIX_PATTERN, domain):
         return False
 
     return True
