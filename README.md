@@ -33,8 +33,25 @@ The system uses Tesseract OCR, OpenCV, and intelligent field extraction techniqu
 - **OCR:** Tesseract OCR, OpenCV, Pillow
 - **PDF Processing:** pdf2image, Poppler
 - **Supported Formats:** PNG, JPG, JPEG, TIFF, TIF, BMP, PDF
-- **Extraction Engine:** Regex Patterns, Field Mapping, Validators
+- **Extraction Engine:** Regex Patterns, Field Mapping, Validators, Optional Gemini REST Structuring
+- **Spreadsheet Export:** OpenPyXL (`.xlsx`, multi-sheet, formula-injection safe)
 - **Deployment:** Docker, Render
+
+## ⚙️ Optional Gemini AI Environment Variables
+
+Gemini structuring is **optional**. When `GEMINI_API_KEY` is unset (or if Gemini times out or fails), the app automatically falls back to deterministic rule-based structuring.
+
+- `GEMINI_API_KEY` — Gemini API key (sent via `x-goog-api-key` header; never exposed to the frontend or logs).
+- `GEMINI_MODEL` — defaults to `gemini-3.5-flash-lite`.
+- `GEMINI_TIMEOUT` — request timeout in seconds (defaults to `20`).
+- `USE_GEMINI` — auto-enabled when `GEMINI_API_KEY` is set; set `false` to force rule-based mode.
+- `RESULT_TTL_SECONDS` — temporary result lifetime in seconds (defaults to `1800` / 30 minutes).
+
+## 📄 Results & Export Endpoints
+
+- `GET /results/<result_id>` — dedicated editable spreadsheet preview page.
+- `GET /api/results/<result_id>` — fetch stored JSON result (UUID-validated, 30-minute TTL).
+- `POST /api/export/excel` — export user-edited multi-sheet data as a formatted `.xlsx` workbook.
 
 ## ⚠️ Processing Limits
 

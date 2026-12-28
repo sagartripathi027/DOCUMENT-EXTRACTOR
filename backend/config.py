@@ -13,6 +13,7 @@ from here instead of hardcoding values inline.
 
 import os
 import secrets
+import tempfile
 import warnings
 
 try:
@@ -84,16 +85,34 @@ class Config:
     ALLOW_CUSTOM_FIELDS = os.getenv("ALLOW_CUSTOM_FIELDS", "true").lower() in ("1", "true", "yes")
 
     # ------------------------------------------------------------
-    # Future AI/LLM-assisted extraction (requirement #9)
-    #
-    # Not wired up yet — reserved so that adding an LLM-backed
-    # extraction fallback later requires NO changes to app.py's
-    # public API, only a new extractor implementation gated behind
-    # this flag inside extractor.py / parser.py.
+    # AI/LLM-assisted structured analysis (Gemini REST API)
     # ------------------------------------------------------------
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT = _get_positive_int_env("GEMINI_TIMEOUT", 20)
+    _use_gemini_env = os.getenv("USE_GEMINI")
+    if _use_gemini_env is None or not _use_gemini_env.strip():
+        USE_GEMINI = bool(GEMINI_API_KEY)
+    else:
+        USE_GEMINI = _use_gemini_env.strip().lower() in ("1", "true", "yes")
+
+    # Legacy placeholders kept for backward compatibility
     USE_LLM_FALLBACK = os.getenv("USE_LLM_FALLBACK", "false").lower() in ("1", "true", "yes")
-    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")   # e.g. "openai", "anthropic"
+    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")
     LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+
+    # ------------------------------------------------------------
+    # Temporary result store & Excel export guardrails
+    # ------------------------------------------------------------
+    RESULT_STORE_DIR = os.getenv(
+        "RESULT_STORE_DIR",
+        os.path.join(tempfile.gettempdir(), "doc_extractor_results"),
+    )
+    RESULT_TTL_SECONDS = _get_positive_int_env("RESULT_TTL_SECONDS", 1800)  # 30 minutes
+    MAX_EXPORT_SHEETS = _get_positive_int_env("MAX_EXPORT_SHEETS", 10)
+    MAX_EXPORT_ROWS = _get_positive_int_env("MAX_EXPORT_ROWS", 500)
+    MAX_EXPORT_COLS = _get_positive_int_env("MAX_EXPORT_COLS", 40)
+    MAX_EXPORT_CELL_LENGTH = _get_positive_int_env("MAX_EXPORT_CELL_LENGTH", 5000)
 
 
 def get_config():

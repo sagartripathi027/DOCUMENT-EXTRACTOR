@@ -92,3 +92,4 @@ data/test_*
 .pytest_cache/
 .coverage
 *.log
+uploads/*

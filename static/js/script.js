@@ -11,8 +11,6 @@ const progressWrap  = document.getElementById('progressWrap');
 const progressFill  = document.getElementById('progressFill');
 const progressText  = document.getElementById('progressText');
 const progressPct   = document.getElementById('progressPct');
-const resultBox     = document.getElementById('resultBox');
-const resultBody    = document.getElementById('resultBody');
 const errorBanner   = document.getElementById('errorBanner');
 const errorMsg      = document.getElementById('errorMsg');
 
@@ -70,112 +68,13 @@ function setProgress(pct, label) {
     progressPct.textContent  = pct + '%';
 }
 
-// =========================================================================
-// Dynamic result rendering — NO hardcoded field cards.
-//
-// Backend may return either shape:
-//   { status: "success", data:   { ... } }   <- legacy / full extraction
-//   { status: "success", fields: { ... } }   <- possible future shape
-// We render whichever object is present, generically, so adding new
-// fields on the backend NEVER requires a frontend change.
-// =========================================================================
-
-function humanizeKey(key) {
-    return String(key)
-        .replace(/[_\-]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/\b\w/g, c => c.toUpperCase());
-}
-
-function isEmptyValue(value) {
-    if (value === null || value === undefined) return true;
-    if (typeof value === 'string' && value.trim() === '') return true;
-    if (Array.isArray(value) && value.length === 0) return true;
-    if (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0) return true;
-    return false;
-}
-
-function formatValue(value) {
-    if (isEmptyValue(value)) return null;
-
-    if (Array.isArray(value)) {
-        return value
-            .map(v => (typeof v === 'object' ? formatValue(v) : v))
-            .filter(v => v !== null && v !== undefined && v !== '')
-            .join(', ');
+function backupResultToSession(resultId, payload) {
+    if (!resultId) return;
+    try {
+        sessionStorage.setItem(`doc_extractor_result_${resultId}`, JSON.stringify(payload));
+    } catch (_) {
+        // Ignore quota or disabled-storage errors; server store is primary.
     }
-
-    if (typeof value === 'object') {
-        return Object.entries(value)
-            .map(([k, v]) => {
-                const formatted = Array.isArray(v) ? v.join(', ') : v;
-                return isEmptyValue(v) ? null : `${humanizeKey(k)}: ${formatted}`;
-            })
-            .filter(Boolean)
-            .join('; ');
-    }
-
-    return String(value);
-}
-
-function buildResultRow(key, value) {
-    const row = document.createElement('div');
-    row.className = 'result-row';
-
-    const keyEl = document.createElement('span');
-    keyEl.className = 'result-key';
-    keyEl.textContent = humanizeKey(key);
-
-    const valEl = document.createElement('span');
-    valEl.className = 'result-val';
-
-    const formatted = formatValue(value);
-    const lowerKey = String(key).toLowerCase();
-    const isLongText = lowerKey === 'raw_text' || lowerKey === 'rawtext' ||
-        (formatted && formatted.length > 150);
-
-    if (formatted === null) {
-        valEl.textContent = 'Not Found';
-        valEl.classList.add('none');
-    } else {
-        valEl.textContent = formatted;
-        if (isLongText) {
-            valEl.classList.add('long-text');
-            row.classList.add('full-width');
-        }
-    }
-
-    row.appendChild(keyEl);
-    row.appendChild(valEl);
-    return row;
-}
-
-function fillResult(data) {
-    // Support BOTH response shapes: prefer data.fields if present
-    // (future universal endpoint), fall back to data.data (current
-    // /extract response), never assume either exists.
-    const result = data.fields || data.data || {};
-
-    resultBody.innerHTML = '';
-
-    const keys = Object.keys(result);
-
-    if (keys.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'result-row full-width';
-        const valEl = document.createElement('span');
-        valEl.className = 'result-val none';
-        valEl.textContent = 'No data extracted.';
-        empty.appendChild(valEl);
-        resultBody.appendChild(empty);
-    } else {
-        keys.forEach(key => {
-            resultBody.appendChild(buildResultRow(key, result[key]));
-        });
-    }
-
-    resultBox.classList.add('show');
 }
 
 // File input via click
@@ -200,26 +99,23 @@ dropZone.addEventListener('drop', e => {
     }
 });
 
-// Form submit (single listener)
+// Form submit
 document.getElementById('uploadForm').addEventListener('submit', async function (e) {
     e.preventDefault();
 
     const file = fileInput.files[0];
     if (!file) return;
 
-    // Reset previous state
     hideError();
-    resultBox.classList.remove('show');
     setLoading(true);
     progressWrap.classList.add('show');
-    setProgress(0, 'Uploading document…');
+    setProgress(5, 'Uploading document…');
 
-    // Simulated progress steps that run alongside the real fetch
     const steps = [
         { pct: 20, text: 'Uploading document…' },
-        { pct: 45, text: 'Preprocessing image…' },
-        { pct: 65, text: 'Running OCR engine…' },
-        { pct: 85, text: 'Parsing structured fields…' },
+        { pct: 40, text: 'Preprocessing image…' },
+        { pct: 62, text: 'Running OCR engine…' },
+        { pct: 84, text: 'Structuring spreadsheet…' },
     ];
     let stepIdx = 0;
     const progressInterval = setInterval(() => {
@@ -233,9 +129,6 @@ document.getElementById('uploadForm').addEventListener('submit', async function 
         const formData = new FormData();
         formData.append('file', file);
 
-        // Send requested fields (comma or newline separated) if provided.
-        // Empty/whitespace-only input is intentionally NOT sent, so the
-        // backend falls back to legacy full extraction (parse_structured_data).
         const fieldsValue = fieldsInput ? fieldsInput.value.trim() : '';
         if (fieldsValue !== '') {
             formData.append('fields', fieldsValue);
@@ -256,27 +149,26 @@ document.getElementById('uploadForm').addEventListener('submit', async function 
                     errMsg = errData.error;
                 }
             } catch (_) {
-                // Non-JSON error response (e.g. proxy error) — keep HTTP status message.
+                // Non-JSON error response — keep HTTP status message.
             }
             throw new Error(errMsg);
         }
 
         const data = await response.json();
 
-        setProgress(100, 'Done!');
-
-        if (data.status === 'success') {
-            fillResult(data);
-        } else {
-            showError(data.error || 'Extraction failed. Please try again.');
+        if (data.status === 'success' && data.redirect_url) {
+            setProgress(100, 'Opening spreadsheet…');
+            backupResultToSession(data.result_id, data);
+            window.location.href = data.redirect_url;
+            return;
         }
 
+        throw new Error(data.error || 'Extraction failed. Please try again.');
     } catch (err) {
         clearInterval(progressInterval);
         setProgress(0, '');
         progressWrap.classList.remove('show');
         showError(err.message || 'Something went wrong. Please try again.');
-    } finally {
         setLoading(false);
     }
 });

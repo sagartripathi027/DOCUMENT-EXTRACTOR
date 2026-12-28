@@ -23,7 +23,7 @@
     <div class="left-panel">
         <div class="badge">
             <span class="badge-dot"></span>
-            OCR-Powered
+            {% if gemini_enabled %}OCR + Gemini AI{% else %}OCR-Powered{% endif %}
         </div>
 
         <h1 class="headline">
@@ -35,7 +35,7 @@
         <div class="divider"></div>
 
         <p class="subtext">
-            Upload a supported document — PDF, image, or scan — and extract structured fields using Tesseract OCR and rule-based parsing.
+            Upload a supported document — PDF, image, or scan — and turn it into an editable, Excel-ready spreadsheet{% if gemini_enabled %} with Gemini AI structuring{% endif %}.
         </p>
 
         <div class="features">
@@ -45,15 +45,15 @@
             </div>
             <div class="feature">
                 <div class="feature-icon">⚡</div>
-                Tesseract OCR with rule-based field parsing
+                Tesseract OCR with {% if gemini_enabled %}Gemini AI &amp; {% endif %}rule-based structuring
+            </div>
+            <div class="feature">
+                <div class="feature-icon">📊</div>
+                Editable spreadsheet preview &amp; .xlsx export
             </div>
             <div class="feature">
                 <div class="feature-icon">🔒</div>
                 Temporary file processing with automatic cleanup
-            </div>
-            <div class="feature">
-                <div class="feature-icon">✨</div>
-                Structured JSON output, ready to use
             </div>
         </div>
 
@@ -109,7 +109,7 @@
                     class="fields-textarea"
                     placeholder="Name&#10;Email&#10;Phone&#10;GST&#10;PAN&#10;&#10;or: Name, Email, Phone"
                 ></textarea>
-                <p class="fields-hint">Leave empty to extract everything.</p>
+                <p class="fields-hint">Leave empty to auto-structure the full document.</p>
             </div>
 
             <button type="submit" class="submit-btn" id="submitBtn">
@@ -140,19 +140,6 @@
             </div>
 
         </form>
-
-        <!-- Result box (outside form so it's never accidentally submitted) -->
-        <!-- Dynamic: result-body is populated entirely by JS based on whatever
-             fields the backend returns. No hardcoded field cards. -->
-        <div class="result-box" id="resultBox">
-            <div class="result-header">
-                <span>📊</span>
-                <span class="result-header-title">Extracted Data</span>
-            </div>
-            <div class="result-body" id="resultBody">
-                <!-- dynamic result cards injected here by script.js -->
-            </div>
-        </div>
 
         <p class="form-note">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

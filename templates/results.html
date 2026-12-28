@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spreadsheet Results — Doc Extractor</title>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="results-body-page" data-result-id="{{ result_id }}">
+
+<svg class="deco-lines" viewBox="0 0 300 300" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="250" cy="50" r="120" stroke="#8b6f47" stroke-width="0.5"/>
+    <circle cx="250" cy="50" r="90" stroke="#8b6f47" stroke-width="0.5"/>
+    <circle cx="250" cy="50" r="60" stroke="#c4601a" stroke-width="0.8"/>
+</svg>
+
+<div class="results-shell">
+    <header class="results-topbar">
+        <a href="/" class="results-back-link">&larr; Upload Another Document</a>
+        <div class="results-brand">Doc Extractor</div>
+    </header>
+
+    <section class="results-hero">
+        <div class="results-title-group">
+            <div class="results-badges">
+                <span class="badge badge-compact" id="docTypeBadge">Document</span>
+                <span class="engine-badge" id="sourceBadge">Loading…</span>
+            </div>
+            <h1 class="results-headline" id="docTitle">Extracted Spreadsheet</h1>
+            <p class="results-filename" id="docFilename"></p>
+        </div>
+
+        <div class="results-actions">
+            <button type="button" class="export-btn" id="exportBtn" disabled>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                <span id="exportLabel">Download Excel (.xlsx)</span>
+            </button>
+        </div>
+    </section>
+
+    <div class="results-status-banner" id="statusBanner" role="status" aria-live="polite"></div>
+
+    <div class="results-warnings" id="warningsBox" hidden>
+        <div class="results-warnings-title">Review Notes</div>
+        <ul id="warningsList"></ul>
+    </div>
+
+    <div class="results-loading" id="loadingState">
+        <span class="spinner spinner-dark"></span>
+        <span>Loading extracted spreadsheet…</span>
+    </div>
+
+    <main class="spreadsheet-card" id="spreadsheetCard" hidden>
+        <div class="sheet-tabs-wrap">
+            <div class="sheet-tabs" id="sheetTabs" role="tablist"></div>
+        </div>
+
+        <div class="sheet-toolbar">
+            <div class="sheet-toolbar-left">
+                <button type="button" class="tool-btn" id="addRowBtn">+ Add Row</button>
+                <button type="button" class="tool-btn" id="addColBtn">+ Add Column</button>
+            </div>
+            <div class="sheet-toolbar-right">
+                <span class="sheet-meta" id="sheetMeta">0 rows &times; 0 columns</span>
+                <span class="legend-item"><span class="legend-dot legend-missing"></span> Missing</span>
+                <span class="legend-item"><span class="legend-dot legend-uncertain"></span> Uncertain</span>
+            </div>
+        </div>
+
+        <div class="sheet-scroll">
+            <table class="sheet-table" id="sheetTable">
+                <thead id="sheetHead"></thead>
+                <tbody id="sheetBody"></tbody>
+            </table>
+        </div>
+    </main>
+
+    <details class="raw-ocr-drawer" id="rawOcrDrawer" hidden>
+        <summary>View Original OCR Text</summary>
+        <pre class="raw-ocr-text" id="rawOcrText"></pre>
+    </details>
+</div>
+
+<script src="{{ url_for('static', filename='js/results.js') }}"></script>
+</body>
+</html>

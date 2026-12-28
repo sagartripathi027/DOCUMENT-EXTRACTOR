@@ -2,11 +2,14 @@ import os
 import time
 import uuid
 import logging
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, request, render_template, jsonify, send_file
 from werkzeug.utils import secure_filename
 from processor import DocumentProcessingError, extract_text
 from parser import parse_structured_data, parse_requested_fields, get_supported_fields
 from backend.config import get_config
+from backend.document_analyzer import DocumentAnalyzer
+from backend.excel_exporter import build_excel_workbook
+from backend.result_store import is_valid_result_id, load_result, save_result
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -95,7 +98,51 @@ def _parse_requested_fields_param():
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', gemini_enabled=bool(Config.USE_GEMINI and Config.GEMINI_API_KEY))
+
+
+@app.route('/results/<result_id>', methods=['GET'])
+def results_page(result_id):
+    if not is_valid_result_id(result_id):
+        return jsonify({"error": "Result not found."}), 404
+    return render_template('results.html', result_id=result_id)
+
+
+@app.route('/api/results/<result_id>', methods=['GET'])
+def get_result_api(result_id):
+    if not is_valid_result_id(result_id):
+        return jsonify({"error": "Result not found."}), 404
+    payload = load_result(result_id)
+    if payload is None:
+        return jsonify({"error": "Result not found or expired."}), 404
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response, 200
+
+
+@app.route('/api/export/excel', methods=['POST'])
+def export_excel_api():
+    if not request.is_json:
+        return jsonify({"error": "Request body must be JSON."}), 400
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify({"error": "Invalid JSON payload."}), 400
+    try:
+        xlsx_buffer, download_name = build_excel_workbook(payload)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        logger.exception("Unhandled error during Excel export")
+        return jsonify({"error": "Failed to generate Excel workbook."}), 500
+
+    response = send_file(
+        xlsx_buffer,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=download_name,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route('/health', methods=['GET'])
@@ -182,10 +229,28 @@ def handle_extraction():
 
             logger.info(f"Parser Finished in {time.time() - start:.2f} sec")
 
-        return jsonify({
+        # Build structured spreadsheet analysis (Gemini REST if configured, else deterministic fallback)
+        analyzer = DocumentAnalyzer()
+        analysis = analyzer.analyze(
+            raw_text,
+            structured_output,
+            requested_fields=requested_fields or None,
+        )
+
+        response_payload = {
             "status": "success",
-            "data": structured_output
-        })
+            "filename": filename,
+            "data": structured_output,
+            "analysis": analysis,
+        }
+        result_id = save_result(response_payload)
+        redirect_url = f"/results/{result_id}"
+        response_payload["result_id"] = result_id
+        response_payload["redirect_url"] = redirect_url
+
+        response = jsonify(response_payload)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     except DocumentProcessingError as e:
         logger.warning(f"Unreadable document: {str(e)}")
